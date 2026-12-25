@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>星弦</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#070616;color:#f3efff;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;-webkit-user-select:none;user-select:none;touch-action:none}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+#hud{position:fixed;inset:max(20px,env(safe-area-inset-top)) 24px auto;display:flex;justify-content:space-between;pointer-events:none;opacity:0;transition:opacity .5s}
+#hud b{font-weight:300;font-size:34px;font-variant-numeric:tabular-nums;display:block;line-height:1.1}
+#hud span{font-size:13px;opacity:.7}
+#hud div:last-child{text-align:right}
+.screen{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;text-align:center;pointer-events:none;opacity:0;transition:opacity .6s;padding:0 20px}
+.on{opacity:1!important}
+#title{justify-content:center}
+h1{font-weight:200;font-size:clamp(72px,15vmin,150px);letter-spacing:.3em;margin:0 0 0 .3em;text-shadow:0 0 50px #b9a0ff}
+p{margin:14px 0 0;font-size:17px;line-height:1.8;text-shadow:0 1px 10px #070616}
+.go{margin-top:38px;font-size:18px;animation:breathe 2.4s ease-in-out infinite}
+@keyframes breathe{50%{opacity:.4}}
+#end{justify-content:space-between;padding:7vh 20px}
+#end h2{font-weight:300;font-size:30px;margin:0;letter-spacing:.1em}
+#end button{pointer-events:none;font:inherit;font-size:16px;color:inherit;background:#ffffff1c;border:1px solid #ffffff55;border-radius:99px;padding:11px 26px;margin:0 6px;cursor:pointer}
+#end.on button{pointer-events:auto}
+#end button:hover{background:#ffffff33}
+button:focus-visible{outline:2px solid #fff;outline-offset:3px}
+@media (prefers-reduced-motion:reduce){.go{animation:none}}
+</style>
+</head>
+<body>
+<canvas id="sky"></canvas><canvas id="view"></canvas>
+<div id="hud"><div><b id="score">0</b><span id="combo"></span></div><div><b id="height">0</b><span id="best"></span></div></div>
+<div id="title" class="screen"><h1>星弦</h1><p>按住，用光弦勾住星星荡起来<br>松开，沿切线飞出去<br>让弦扫过光点，奏出你的曲子</p><p class="go">按空格或点按屏幕开始</p><p style="opacity:.65;font-size:14px">建议打开声音 · M 静音 · P 暂停</p></div>
+<div id="pause" class="screen" style="justify-content:center"><p style="font-size:26px">已暂停，按 P 继续</p></div>
+<div id="end" class="screen"><div><h2>你谱出的星图</h2><p id="result"></p></div><div><button id="again">再飞一次</button><button id="save">保存星图</button></div></div>
+
+<script id="sim">
+// 规则：不碰画面和声音，step() 推进 1/60 秒。y 向上为负。
+const HALF = 430, RANGE = 300, STEP = 1 / 60;
+class Sim {
+  constructor(seed) {
+    this.rng = seed >>> 0;
+    Object.assign(this, { x: 0, y: 0, vx: 0.25, vy: -0.97, t: 0, star: null, rope: 0, tide: 520, row: 0, score: 0, combo: 0, comboT: 0, notes: 0, top: 0, dead: '', ghost: false });
+    this.stars = []; this.motes = []; this.voids = []; this.events = [];
+    this.grow();
+  }
+  rand() {
+    let t = this.rng = this.rng + 0x6D2B79F5 | 0;
+    t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  }
+  grow() {
+    while (-this.row * 170 > this.y - 1500) {
+      const i = this.row++, side = i % 2 ? 1 : -1;
+      const s = { x: i ? side * (60 + this.rand() * 240) : 130, y: -170 - i * 170 + (this.rand() - .5) * 60, lit: 0, id: i };
+      this.stars.push(s);
+      const n = 5 + Math.floor(this.rand() * 5), a0 = this.rand() * 6.28, dir = this.rand() < .5 ? -1 : 1, r0 = 60 + this.rand() * 40;
+      for (let k = 0; k < n; k++) {   // 光点排成绕着星星的螺旋，荡一圈就是一串琶音
+        const a = a0 + dir * k * .33, r = r0 + k * 9, x = s.x + Math.cos(a) * r;
+        if (Math.abs(x) < HALF - 15) this.motes.push({ x, y: s.y + Math.sin(a) * r, taken: false });
+      }
+      if (i > 14 && this.rand() < Math.min(.6, .2 + i * .006)) {
+        for (let tries = 0; tries < 12; tries++) {   // 暗核总和星星保持距离
+          const v = { x: (this.rand() - .5) * 2 * (HALF - 40), y: s.y + 170 + (this.rand() - .5) * 120, r: 20 + this.rand() * 12 };
+          if (this.stars.slice(-5).every(q => Math.hypot(q.x - v.x, q.y - v.y) > 145)) { this.voids.push(v); break; }
+        }
+      }
+    }
+    const low = this.tide + 500;
+    if (this.stars[0].y > low) {
+      this.stars = this.stars.filter(s => s.y <= low); this.motes = this.motes.filter(m => m.y <= low && !m.taken); this.voids = this.voids.filter(v => v.y <= low);
+    }
+  }
+  speed() { return 330 + Math.min(210, this.t * 2.2); }
+  target() {   // 优先选上方的星星
+    let best = null, score = 1e9;
+    for (const s of this.stars) {
+      const d = Math.hypot(s.x - this.x, s.y - this.y);
+      if (d > RANGE) continue;
+      const v = d + .7 * (s.y - this.y);
+      if (v < score) { score = v; best = s; }
+    }
+    return best;
+  }
+  emit(type, x, y, extra) { if (!this.ghost) this.events.push(Object.assign({ type, x, y }, extra)); }
+  step(hold) {
+    if (this.dead) return;
+    this.t += STEP;
+    if (hold && !this.star) {
+      this.star = this.target();
+      if (this.star) {
+        this.rope = Math.hypot(this.star.x - this.x, this.star.y - this.y);
+        if (!this.ghost) { if (!this.star.lit) this.star.lit = this.t; this.emit('grab', this.star.x, this.star.y, { star: this.star }); }
+      }
+    } else if (!hold && this.star) { this.star = null; this.emit('release', this.x, this.y); }
+    const ox = this.x, oy = this.y, d = this.speed() * STEP, s = this.star;
+    this.x += this.vx * d; this.y += this.vy * d;
+    if (s) {   // 弦只收不放：掠过最近点时自然绷紧，开始绕圈
+      let rx = this.x - s.x, ry = this.y - s.y, r = Math.hypot(rx, ry) || 1;
+      this.rope = Math.max(45, Math.min(this.rope, r));
+      if (r > this.rope) {
+        rx /= r; ry /= r; this.x = s.x + rx * this.rope; this.y = s.y + ry * this.rope;
+        const out = this.vx * rx + this.vy * ry;
+        let tx = this.vx - out * rx, ty = this.vy - out * ry, l = Math.hypot(tx, ty);
+        if (l < 1e-3) { tx = -ry; ty = rx; l = 1; }
+        this.vx = tx / l; this.vy = ty / l;
+      }
+    }
+    if (Math.abs(this.x) > HALF) {
+      this.x = Math.sign(this.x) * HALF;
+      if (this.vx * this.x > 0) { this.vx = -this.vx; this.emit('bounce', this.x, this.y); }
+    }
+    this.top = Math.max(this.top, -this.y);
+    this.tide = Math.min(this.tide - (75 + Math.min(165, this.t * 1.9)) * STEP, this.y + 720);
+    for (const v of this.voids) if (Math.hypot(v.x - this.x, v.y - this.y) < v.r + 7) this.dead = '撞上了暗核';
+    if (this.y > this.tide) this.dead = '被暗潮吞没';
+    if (this.ghost) return;
+    if (this.dead) { this.emit('die', this.x, this.y); return; }
+    if ((this.comboT -= STEP) <= 0) this.combo = 0;
+    for (const m of this.motes) {
+      if (m.taken) continue;
+      if (Math.hypot(m.x - this.x, m.y - this.y) < 24 || s && swept(m, s, ox, oy, this.x, this.y)) {
+        m.taken = true; this.notes++; this.combo++; this.comboT = 2.2; this.score += this.mult();
+        this.emit('note', m.x, m.y, { len: s ? Math.hypot(m.x - s.x, m.y - s.y) : 150 });
+      }
+    }
+    this.grow();
+  }
+  mult() { return Math.min(8, 1 + Math.floor(this.combo / 10)); }
+  copy() { return Object.assign(Object.create(Sim.prototype), this, { ghost: true }); }
+}
+function swept(m, s, ax, ay, bx, by) {
+  const dx = bx - s.x, dy = by - s.y, l = Math.hypot(dx, dy) || 1;
+  const k = Math.max(0, Math.min(1, ((m.x - s.x) * dx + (m.y - s.y) * dy) / (l * l)));
+  if (Math.hypot(m.x - s.x - dx * k, m.y - s.y - dy * k) < 6) return true;
+  const c = (px, py, qx, qy) => (qx - px) * (m.y - py) - (qy - py) * (m.x - px);
+  const u = c(s.x, s.y, ax, ay), v = c(ax, ay, bx, by), w = c(bx, by, s.x, s.y);
+  return u > 0 && v > 0 && w > 0 || u < 0 && v < 0 && w < 0;
+}
+// 标题画面的自动驾驶：预演若干种「等多久、按多久」，挑飞得最高的
+class Pilot {
+  constructor() { this.wait = 0; this.hold = 0; this.next = 0; }
+  decide(sim) {
+    if (this.next-- <= 0) {
+      this.next = 7;
+      let best = -1e9;
+      for (const w of sim.star ? [0] : [0, 8, 18, 30]) for (let h = 0; h <= 110; h += 10) {
+        const g = sim.copy();
+        let k = 0;
+        for (; k < 130 && !g.dead; k++) g.step(k >= w && k < w + h);
+        const v = -g.y - g.vy * 120 - (g.dead ? 5000 - k * 20 : 0);
+        if (v > best) { best = v; this.wait = w; this.hold = h; }
+      }
+    }
+    if (this.wait > 0) { this.wait--; return false; }
+    return this.hold-- > 0;
+  }
+}
+</script>
+
+<script id="app">
+const $ = id => document.getElementById(id), calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const view = $('view'), c = view.getContext('2d'), sky = $('sky');
+let W, H, S, dpr, mode = 'title', sim, pilot = new Pilot(), held = false, paused = false, now = 0, camY = 0, shake = 0, hue = 255, endAt = 0, best = 0;
+let trail = [], parts = [], ripples = [], lines = [], path = [], tune = [], pluck = 0, attract = 0;
+try { best = +localStorage.getItem('starstrings-best') || 0; } catch (e) { }
+
+// ---- 声音：全部实时合成 ----
+let ac, bus, wet, master, muted = false, beatAt = 0, beat = 0;
+const SCALE = [0, 3, 5, 7, 10], CHORDS = [[45, 60, 64, 67], [41, 60, 64, 69], [36, 60, 64, 67], [43, 59, 62, 67]], BEAT = 60 / 92;
+const freq = n => 440 * Math.pow(2, (n - 69) / 12);
+function audio() {
+  if (ac) { ac.resume(); return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  ac = new AC(); master = ac.createGain(); master.gain.value = muted ? 0 : .8;
+  const comp = ac.createDynamicsCompressor(); master.connect(comp); comp.connect(ac.destination);
+  bus = ac.createGain(); bus.connect(master);
+  const len = ac.sampleRate * 2.8, ir = ac.createBuffer(2, len, ac.sampleRate);
+  for (let ch = 0; ch < 2; ch++) { const d = ir.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3); }
+  const rev = ac.createConvolver(); rev.buffer = ir; wet = ac.createGain(); wet.gain.value = .45; bus.connect(rev); rev.connect(wet); wet.connect(master);
+  const del = ac.createDelay(1), fb = ac.createGain(); del.delayTime.value = BEAT * .75; fb.gain.value = .3; bus.connect(del); del.connect(fb); fb.connect(del); fb.connect(master);
+  beatAt = ac.currentTime + .1;
+}
+function tone(n, at, dur, vol, type, attack = .004, pan = 0) {
+  const o = ac.createOscillator(), g = ac.createGain(), p = ac.createStereoPanner ? ac.createStereoPanner() : ac.createGain();
+  if (p.pan) p.pan.value = pan;
+  o.type = type; o.frequency.value = freq(n);
+  g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(vol, at + attack); g.gain.exponentialRampToValueAtTime(.0001, at + dur);
+  o.connect(g); g.connect(p); p.connect(bus); o.start(at); o.stop(at + dur + .05);
+}
+const pitch = len => { const i = Math.max(0, Math.min(14, Math.round((1 - len / 260) * 16))); return 57 + 12 * Math.floor(i / 5) + SCALE[i % 5]; };
+function harp(n, pan) {
+  if (!ac) return;
+  const q = BEAT / 8, t = Math.max(ac.currentTime, beatAt + Math.ceil((ac.currentTime - beatAt) / q) * q);   // 轻微对齐节拍，乱荡也好听
+  tone(n, t, 1.5, .16, 'triangle', .004, pan); tone(n + 12, t, .6, .05, 'sine', .002, pan);
+}
+function boom() {
+  if (!ac) return;
+  const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime;
+  o.frequency.setValueAtTime(170, t); o.frequency.exponentialRampToValueAtTime(28, t + 1.1);
+  g.gain.setValueAtTime(.5, t); g.gain.exponentialRampToValueAtTime(.001, t + 1.4); o.connect(g); g.connect(bus); o.start(t); o.stop(t + 1.5);
+}
+function music() {   // 和声铺底，飞得越久层次越多
+  if (!ac || ac.state !== 'running') return;
+  if (beatAt < ac.currentTime - 1) beatAt = ac.currentTime + .05;
+  while (beatAt < ac.currentTime + .15) {
+    const ch = CHORDS[Math.floor(beat / 4) % 4], t = mode === 'play' && !paused ? sim.t : 0;
+    if (beat % 4 === 0) for (const n of ch) tone(n, beatAt, BEAT * 5, n < 50 ? .16 : .035, n < 50 ? 'sine' : 'triangle', BEAT);
+    if (t > 12) tone(ch[0] + (beat % 2 ? 12 : 0), beatAt, .4, .12, 'triangle');
+    if (t > 30) tone(ch[1 + beat % 3] + 12, beatAt + BEAT / 2, .35, .03, 'square');
+    beat++; beatAt += BEAT;
+  }
+}
+
+// ---- 背景：会随琴声泛起涟漪的星云 ----
+let gl = sky.getContext('webgl', { alpha: false, preserveDrawingBuffer: true }), uni = {};
+if (gl) {
+  const mk = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s)); return s; };
+  const p = gl.createProgram();
+  gl.attachShader(p, mk(gl.VERTEX_SHADER, 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'));
+  gl.attachShader(p, mk(gl.FRAGMENT_SHADER, `precision highp float;
+uniform vec2 res;uniform float t,cam,hue;uniform vec3 rip[8];
+float h(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+float fbm(vec2 p){float s=0.,a=.5;for(int i=0;i<5;i++){s+=a*n(p);p=mat2(1.6,1.2,-1.2,1.6)*p;a*=.5;}return s;}
+vec3 pal(float x){return .5+.5*cos(6.283*(x+vec3(0.,.33,.67)));}
+void main(){
+ vec2 p=(gl_FragCoord.xy-.5*res)/res.y;vec2 q=p;float ring=0.;
+ for(int i=0;i<8;i++){vec2 d=p-rip[i].xy;float l=length(d),a=rip[i].z;float w=exp(-pow((l-a*.55)*16.,2.))*exp(-a*2.6);ring+=w;q+=d/(l+.02)*w*.09;}
+ q.y+=cam;q*=1.7;
+ vec2 w=vec2(fbm(q+t*.03),fbm(q+7.3-t*.025));float f=fbm(q+w*2.3);
+ float veil=pow(smoothstep(.22,.72,f),1.25),fil=pow(1.-abs(2.*fbm(q*1.4+w*1.7)-1.),7.);
+ vec3 col=vec3(.018,.014,.055)+pal(hue+w.x*.45)*veil*.85+pal(hue+.22+w.y*.3)*fil*.3;
+ col+=pal(hue+.1)*ring*.22;
+ vec2 g=(p+vec2(0.,cam*.6))*38.;vec2 id=floor(g);float r=h(id);
+ if(r>.93)col+=smoothstep(.13,0.,length(fract(g)-.5))*(.35+.35*sin(t*1.5+r*90.));
+ col*=1.-.55*dot(p,p);gl_FragColor=vec4(col,1.);}`));
+  gl.linkProgram(p); gl.useProgram(p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.bindAttribLocation(p, 0, 'a'); gl.vertexAttribPointer(gl.getAttribLocation(p, 'a'), 2, gl.FLOAT, false, 0, 0);
+  for (const k of ['res', 't', 'cam', 'hue', 'rip']) uni[k] = gl.getUniformLocation(p, k);
+}
+function drawSky() {
+  if (!gl) return;
+  const r = new Float32Array(24).fill(99);
+  ripples.slice(-8).forEach((q, i) => { r[i * 3] = (sx(q.x) - W / 2) / H; r[i * 3 + 1] = (H / 2 - sy(q.y)) / H; r[i * 3 + 2] = now - q.t; });
+  gl.uniform2f(uni.res, sky.width, sky.height); gl.uniform1f(uni.t, now); gl.uniform1f(uni.cam, -camY * S / H * .35); gl.uniform1f(uni.hue, hue / 360); gl.uniform3fv(uni.rip, r);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// ---- 画面 ----
+function resize() {
+  W = innerWidth; H = innerHeight; dpr = Math.min(2, devicePixelRatio || 1); S = Math.min(W / 900, H / 720);
+  view.width = W * dpr; view.height = H * dpr; sky.width = Math.max(1, W * .6); sky.height = Math.max(1, H * .6);
+  if (gl) gl.viewport(0, 0, sky.width, sky.height);
+}
+addEventListener('resize', resize);
+const sx = x => W / 2 + x * S, sy = y => H * .6 + (y - camY) * S;
+const glows = {};
+function glow(x, y, r, h, a) {   // 预先画好的光斑，叠加绘制
+  h = Math.round(((h % 360) + 360) % 360 / 12) * 12;
+  let g = glows[h];
+  if (!g) {
+    g = glows[h] = document.createElement('canvas'); g.width = g.height = 64;
+    const q = g.getContext('2d'), f = q.createRadialGradient(32, 32, 0, 32, 32, 32);
+    f.addColorStop(0, '#fff'); f.addColorStop(.14, `hsla(${h},100%,82%,.9)`); f.addColorStop(.4, `hsla(${h},100%,62%,.24)`); f.addColorStop(1, `hsla(${h},100%,50%,0)`);
+    q.fillStyle = f; q.fillRect(0, 0, 64, 64);
+  }
+  c.globalAlpha = Math.max(0, Math.min(1, a)); c.drawImage(g, x - r, y - r, r * 2, r * 2); c.globalAlpha = 1;
+}
+function burst(x, y, n, sp, h) {
+  for (let i = 0; i < n && parts.length < 900; i++) { const a = Math.random() * 6.28, v = sp * (.2 + Math.random()); parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1, k: .9 + Math.random() * 1.6, h: h + Math.random() * 50 - 25 }); }
+}
+function begin(m) {
+  mode = m; sim = new Sim(Math.random() * 2 ** 32); pilot = new Pilot();
+  trail = []; parts = []; ripples = []; lines = []; path = []; tune = []; camY = 0; shake = 0; pluck = 0;
+  $('title').classList.toggle('on', m === 'title'); $('hud').classList.toggle('on', m === 'play'); $('end').classList.remove('on');
+  $('best').textContent = best ? '最佳 ' + best : '';
+}
+function tick() {
+  if (mode === 'end') return;
+  sim.step(mode === 'title' ? pilot.decide(sim) : held);
+  trail.push({ x: sim.x, y: sim.y }); if (trail.length > 75) trail.shift();
+  if (Math.round(sim.t * 60) % 4 === 0) path.push({ x: sim.x, y: sim.y, t: sim.t });
+  if (Math.random() < .7 && parts.length < 900) parts.push({ x: sim.x, y: sim.y, vx: -sim.vx * 40 + Math.random() * 50 - 25, vy: -sim.vy * 40 + Math.random() * 50 - 25, life: .8, k: 1.3, h: hue + 60 });
+  pluck *= .93;
+  for (const e of sim.events) {
+    const pan = Math.max(-1, Math.min(1, e.x / HALF)) * .7;
+    if (e.type === 'note') {
+      const n = pitch(e.len), h = 190 + (n - 57) * 5;
+      burst(e.x, e.y, 9, 170, h); ripples.push({ x: e.x, y: e.y, t: now }); pluck = 1; tune.push({ x: e.x, y: e.y, t: sim.t, n, pan, h });
+      if (mode === 'play') harp(n, pan);
+    } else if (e.type === 'grab') {
+      const last = lines[lines.length - 1]; if (last !== e.star) lines.push(e.star);
+      burst(e.x, e.y, 14, 120, 45); if (mode === 'play') harp(45, pan);
+    } else if (e.type === 'bounce') { burst(e.x, e.y, 16, 200, 200); if (mode === 'play') harp(52, pan); }
+    else if (e.type === 'die') {
+      burst(e.x, e.y, 180, 520, hue + 60); shake = calm ? 0 : 1; ripples.push({ x: e.x, y: e.y, t: now });
+      if (mode === 'title') attract = now + 1.5; else { boom(); finish(); }
+    }
+  }
+  sim.events.length = 0;
+}
+function finish() {
+  mode = 'end'; endAt = now; held = false;
+  const h = Math.floor(sim.top / 10), record = h > best;
+  if (record) { best = h; try { localStorage.setItem('starstrings-best', best); } catch (e) { } }
+  $('result').innerHTML = `${sim.dead} · 高度 ${h}${record ? '（新纪录）' : ''} · 奏响 ${sim.notes} 个音 · 得分 ${sim.score}`;
+  $('hud').classList.remove('on'); setTimeout(() => { if (mode === 'end') $('end').classList.add('on'); }, 700);
+}
+function world(dt) {
+  c.save();
+  if (shake > .01) { c.translate((Math.random() - .5) * 26 * shake, (Math.random() - .5) * 26 * shake); shake *= Math.exp(-dt * 5); }
+  c.globalCompositeOperation = 'lighter'; c.lineCap = 'round';
+  for (const side of [-1, 1]) { const x = sx(side * (HALF + 10)), g = c.createLinearGradient(x, 0, x + side * 50 * S, 0); g.addColorStop(0, `hsla(${hue + 40},90%,70%,.22)`); g.addColorStop(1, 'transparent'); c.fillStyle = g; c.fillRect(Math.min(x, x + side * 50 * S), 0, 50 * S, H); }
+  c.strokeStyle = 'rgba(255,225,170,.28)'; c.lineWidth = 1.2; c.beginPath();
+  lines.slice(-14).forEach((s, i) => i ? c.lineTo(sx(s.x), sy(s.y)) : c.moveTo(sx(s.x), sy(s.y))); c.stroke();
+  const aim = mode === 'end' ? null : sim.star || sim.target();
+  for (const s of sim.stars) {
+    const y = sy(s.y), x = sx(s.x); if (y < -80 || y > H + 80) continue;
+    const beatGlow = 1 + .1 * Math.sin(now * 3 + s.id);
+    glow(x, y, (s.lit ? 50 : 30) * S * beatGlow, s.lit ? 42 : hue - 20, s.lit ? 1 : .75);
+    c.strokeStyle = `rgba(255,255,255,${s.lit ? .7 : .35})`; c.lineWidth = 1; c.beginPath();
+    for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2 + now * .2 + s.id, r = (s.lit ? 19 : 12) * S; c.moveTo(x + Math.cos(a) * 4 * S, y + Math.sin(a) * 4 * S); c.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); } c.stroke();
+    if (s === aim && !sim.star) { c.setLineDash([3, 9]); c.strokeStyle = 'rgba(255,255,255,.4)'; c.beginPath(); c.arc(x, y, 25 * S, 0, 6.29); c.moveTo(sx(sim.x), sy(sim.y)); c.lineTo(x, y); c.stroke(); c.setLineDash([]); }
+  }
+  for (const m of sim.motes) if (!m.taken) { const y = sy(m.y); if (y > -20 && y < H + 20) glow(sx(m.x), y, (11 + 2 * Math.sin(now * 4 + m.x)) * S, 185, .95); }
+  for (let i = parts.length; i--;) {
+    const p = parts[i]; p.life -= dt * p.k; if (p.life <= 0) { parts[i] = parts[parts.length - 1]; parts.pop(); continue; }
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= .98; p.vy *= .98; glow(sx(p.x), sy(p.y), 9 * S * p.life + 1, p.h, p.life);
+  }
+  c.lineCap = 'butt';   // 圆头在叠加模式下会留下接缝
+  for (let i = 1; i < trail.length; i++) {
+    const k = i / trail.length, a = trail[i - 1], b = trail[i];
+    c.strokeStyle = `hsla(${hue + 20 + k * 70},100%,${55 + k * 25}%,${k * k * .5})`; c.lineWidth = (1 + k * 13) * S; c.beginPath(); c.moveTo(sx(a.x), sy(a.y)); c.lineTo(sx(b.x), sy(b.y)); c.stroke();
+  }
+  c.lineCap = 'round';
+  if (sim.star && mode !== 'end') {   // 光弦：拨响时以驻波振动
+    const s = sim.star, x0 = sx(s.x), y0 = sy(s.y), dx = sx(sim.x) - x0, dy = sy(sim.y) - y0, l = Math.hypot(dx, dy) || 1;
+    for (const [w, col] of [[7 * S, `hsla(${hue + 70},100%,65%,.28)`], [1.8, '#fff']]) {
+      c.strokeStyle = col; c.lineWidth = w; c.beginPath();
+      for (let k = 0; k <= 30; k++) { const u = k / 30, o = Math.sin(u * Math.PI * 3) * Math.sin(now * 70) * pluck * 9 * S; c.lineTo(x0 + dx * u - dy / l * o, y0 + dy * u + dx / l * o); } c.stroke();
+    }
+  }
+  if (!sim.dead) { glow(sx(sim.x), sy(sim.y), 46 * S, hue + 70, .9); glow(sx(sim.x), sy(sim.y), 20 * S, 45, 1); }
+  c.globalCompositeOperation = 'source-over';
+  for (const v of sim.voids) {
+    const x = sx(v.x), y = sy(v.y), r = v.r * S; if (y < -80 || y > H + 80) continue;
+    c.fillStyle = '#04030b'; c.beginPath();
+    for (let k = 0; k < 40; k++) { const a = k / 40 * 6.283, q = r * (1 + .1 * Math.sin(a * 5 + now * 3) + .07 * Math.sin(a * 3 - now * 4)); c.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q); } c.closePath(); c.fill();
+    c.strokeStyle = '#ff4d6d'; c.lineWidth = 2.5; c.stroke();
+  }
+  for (let k = 0; k < 3; k++) {   // 暗潮
+    c.beginPath(); c.moveTo(0, H + 10);
+    for (let x = 0; x <= W + 12; x += 12) c.lineTo(x, sy(sim.tide) + (k * 20 + Math.sin(x * .012 + now * (1.6 - k * .3) + k * 2) * 11 + Math.sin(x * .031 - now * 2) * 5) * S);
+    c.lineTo(W, H + 10); c.closePath(); c.fillStyle = `rgba(5,3,14,${.5 + k * .2})`; c.fill();
+    if (!k) { c.strokeStyle = '#ff4d6d'; c.lineWidth = 2; c.stroke(); }
+  }
+  c.restore();
+}
+let played = 0;
+function chart() {   // 把整局轨迹横过来，变成一张会自己演奏的星图
+  const age = now - endAt - 1.2;
+  c.fillStyle = `rgba(6,5,20,${Math.min(.8, Math.max(0, (now - endAt) * .8))})`; c.fillRect(0, 0, W, H);
+  if (age < 0) { played = 0; return; }
+  const long = Math.max(400, sim.top), wide = Math.min(W * .88, 1300), tall = Math.min(H * .42, wide * .5), dur = Math.min(16, Math.max(3, sim.t * .5)), at = Math.min(1, age / dur) * sim.t;
+  const X = p => W / 2 - wide / 2 + Math.max(0, -p.y) / long * wide, Y = p => H * .5 + p.x / HALF * tall / 2;
+  c.save(); c.lineCap = c.lineJoin = 'round';
+  c.strokeStyle = 'rgba(255,255,255,.1)'; c.lineWidth = 1;
+  for (let k = -2; k <= 2; k++) { c.beginPath(); c.moveTo(W / 2 - wide / 2, H * .5 + k * tall / 4); c.lineTo(W / 2 + wide / 2, H * .5 + k * tall / 4); c.stroke(); }
+  c.globalCompositeOperation = 'lighter';
+  c.strokeStyle = 'rgba(255,220,160,.35)'; c.beginPath(); for (const s of lines) if (s.lit <= at) c.lineTo(X(s), Y(s)); c.stroke();
+  const done = path.filter(p => p.t <= at);
+  for (const [w, a] of [[8, .13], [2, .85]]) { const g = c.createLinearGradient(W / 2 - wide / 2, 0, W / 2 + wide / 2, 0); for (let k = 0; k <= 4; k++) g.addColorStop(k / 4, `hsla(${255 + k * 45},100%,75%,${a})`); c.strokeStyle = g; c.lineWidth = w; c.beginPath(); for (const p of done) c.lineTo(X(p), Y(p)); c.stroke(); }
+  for (const s of lines) if (s.lit <= at) glow(X(s), Y(s), 15, 42, 1);
+  tune.forEach((n, i) => {
+    if (n.t > at) return;
+    if (i >= played) { played = i + 1; n.shown = now; harp(n.n, n.pan); }
+    glow(X(n), Y(n), 7 + 22 * Math.exp(-(now - n.shown) * 4), n.h, 1);
+  });
+  if (at < sim.t && done.length) glow(X(done[done.length - 1]), Y(done[done.length - 1]), 28, 45, 1);
+  c.restore();
+}
+let last = 0, acc = 0;
+function frame(ms) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(.05, Math.max(0, (ms - last) / 1000)); last = ms;
+  if (paused) return;
+  now += dt; music();
+  if (mode === 'title' && sim.dead && now > attract) begin('title');
+  for (acc += dt; acc >= STEP; acc -= STEP) tick();
+  camY += (sim.y + sim.vy * 60 - camY) * (1 - Math.exp(-dt * 5));
+  hue = 255 + sim.top * .012;
+  ripples = ripples.filter(r => now - r.t < 2.5);
+  c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
+  drawSky(); world(dt);
+  if (mode === 'end') chart();
+  if (mode === 'play') { $('score').textContent = sim.score; $('height').textContent = Math.floor(sim.top / 10); $('combo').textContent = sim.combo > 2 ? `连奏 ${sim.combo} · ×${sim.mult()}` : ''; }
+}
+
+// ---- 输入：只有一个键 ----
+function press() {
+  audio();
+  if (paused) return;
+  if (mode === 'title') begin('play');
+  else if (mode === 'play') held = true;
+}
+function restart() { audio(); held = false; begin('play'); }
+function pause(on) { paused = on && mode === 'play'; held = false; $('pause').classList.toggle('on', paused); if (ac) paused ? ac.suspend() : ac.resume(); }
+addEventListener('keydown', e => {
+  if (e.repeat) { if (e.code === 'Space') e.preventDefault(); return; }
+  if (e.code === 'Space') { if (e.target.tagName === 'BUTTON') return; e.preventDefault(); if (mode === 'end') { if (now - endAt > 1) restart(); } else press(); }
+  else if (e.code === 'KeyM') { muted = !muted; if (master) master.gain.value = muted ? 0 : .8; }
+  else if (e.code === 'KeyP') pause(!paused);
+});
+addEventListener('keyup', e => { if (e.code === 'Space') held = false; });
+addEventListener('pointerdown', e => { if (e.target.tagName !== 'BUTTON') press(); });
+for (const k of ['pointerup', 'pointercancel', 'blur']) addEventListener(k, () => held = false);
+addEventListener('contextmenu', e => e.preventDefault());
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause(true); });
+$('again').onclick = e => { e.currentTarget.blur(); restart(); };
+$('save').onclick = e => {
+  e.currentTarget.blur();
+  const o = document.createElement('canvas'); o.width = view.width; o.height = view.height;
+  const q = o.getContext('2d'); q.fillStyle = '#070616'; q.fillRect(0, 0, o.width, o.height); q.drawImage(sky, 0, 0, o.width, o.height); q.drawImage(view, 0, 0);
+  o.toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = '星弦-星图.png'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); });
+};
+resize(); begin('title'); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
